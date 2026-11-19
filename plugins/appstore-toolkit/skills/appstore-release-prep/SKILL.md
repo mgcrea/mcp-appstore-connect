@@ -1,6 +1,6 @@
 ---
 name: appstore-release-prep
-description: Write the release documentation for an Xcode app about to be submitted to the App Store — the CHANGELOG entry for the new version, and every App Store Connect metadata field (What's New, promotional text, description, keywords, subtitle) in a Listing/ or fastlane/metadata/ tree, APPSTORE.md, or equivalent. Use this whenever the user is preparing, cutting, or submitting a release; asks to update the CHANGELOG or the App Store copy "with the latest features"; asks what's new since the last release or what still needs documenting; asks for release notes, store description, keywords, subtitle, or promo text; or says a field is over Apple's character limit. Reach for it even when they only mention one of the two files, or phrase it as "get this ready to ship" without naming a file — the two are two renderings of one release and drift apart when written separately. Also use it to audit a listing before submission, or when store copy reads as AI-written and needs the em dashes taken out. It also covers the shipping step itself when the user explicitly asks for it — archiving and uploading a build with App Store Connect API credentials, attaching it to the version, submitting for review, and repricing an in-app purchase — including why a build number in a commit message is not an uploaded build.
+description: Write the release documentation for an Xcode app about to be submitted to the App Store — the CHANGELOG entry for the new version, and every App Store Connect metadata field (What's New, promotional text, description, keywords, subtitle) in a Listing/ or fastlane/metadata/ tree, APPSTORE.md, or equivalent. Use this whenever the user is preparing, cutting, or submitting a release; asks to update the CHANGELOG or the App Store copy "with the latest features"; asks what's new since the last release or what still needs documenting; asks for release notes, store description, keywords, subtitle, or promo text; or says a field is over Apple's character limit. Reach for it even when they only mention one of the two files, or phrase it as "get this ready to ship" without naming a file — the two are two renderings of one release and drift apart when written separately. Also use it to audit a listing before submission, or when store copy reads as AI-written and needs the em dashes taken out. It also covers the shipping step itself — committing and tagging the release, pushing the listing, archiving and uploading a build with App Store Connect API credentials and attaching it to the version, then submitting for review and repricing an in-app purchase when the user asks — including why a build number in a commit message is not an uploaded build.
 ---
 
 # App Store release prep
@@ -81,9 +81,11 @@ version exists yet it falls back to the one that is **already on sale**. The aud
 
 That is the state you are in whenever the new version has not been created in App Store
 Connect yet, which is the normal state when you are about to submit. Writing release notes
-into that tree and applying them edits the release that already shipped. Create the version
-first (`app_store_connect_create_version`), then re-export, and the tree points at the
-right one. Two things make this worth checking rather than assuming: nothing in
+into that tree and applying them edits the release that already shipped. So don't stop
+there: bump and create the version as "When the version has already shipped" below says,
+then re-export, and the tree points at the right one. Don't take the sidecar's state on
+trust either. It records the state at export, so a tree exported while the version was
+being prepared still says `PREPARE_FOR_SUBMISSION` after that version went on sale. Two things make this worth checking rather than assuming: nothing in
 `apply_listing` inspects version state, so the dry run reports the write as a normal
 change; and `name`, `subtitle` and `privacy_url` are appInfo-scoped rather than
 version-scoped, so they are never protected by version state at all.
@@ -130,16 +132,16 @@ Read the dry run before applying.
 Fields reported as **conflict** were edited in App Store Connect since your export — do
 not `force` past them without asking the user; re-export and merge instead. Fields
 reported as **blocked** are empty files that would clear live copy; confirm that is
-intended before passing `allowClear`. Pushing is
-still the user's call, so ask before the non-dry run.
+intended before passing `allowClear`. When the dry run shows neither, apply it without
+asking: a listing push needs no go-ahead. A conflict or a block is the one place to stop.
 
 Read the whole report before you write. Three of its findings change what you do:
 
 **The version is read, not inferred.** It comes from `MARKETING_VERSION` in the
 pbxproj. A release full of features can still ship as a patch if that is what the
-project decided — don't apply semver reflexes to someone else's versioning. If the
-pbxproj version already has a dated changelog entry, that release is _already cut_:
-stop and ask whether to bump first, rather than documenting a shipped release.
+project decided — don't apply semver reflexes to someone else's versioning. When that
+version has already shipped, start the next one (below) rather than documenting a
+shipped release.
 
 **The release boundary is a commit, not a date.** Everything at or before the commit
 that introduced the last version's changelog heading shipped in that release;
@@ -154,6 +156,48 @@ against the diff, then ask the user which they want — announce it late in the
 upcoming notes (usually right: customers have never been told), or backfill the old
 entry (accurate history, but nobody rereads old notes). Do not silently drop them,
 and do not silently move released work between versions.
+
+### When the version has already shipped, start the next one
+
+This is the normal state at the start of a release, not a blocker: the last release
+went out, and the work since then needs a version of its own. Do not stop to ask. Bump
+and carry on, then say what you chose so the user can correct it.
+
+**Ask App Store Connect whether it shipped, not the changelog.** A changelog can still
+say `Unreleased` for a version that is on sale: Filiation's 1.3.0 still did on 2026-11-19,
+while it was on sale on both platforms. Run `app_store_connect_list_versions { appId, versionString }`
+for `MARKETING_VERSION`. If any platform has it past `PREPARE_FOR_SUBMISSION` (in review,
+`PENDING_DEVELOPER_RELEASE` or `READY_FOR_SALE`), its train is closed: TestFlight
+refuses new builds under it (`90186 Invalid Pre-Release Train`), and its listing can
+no longer take this release's notes. A dated changelog heading or a `v<version>` tag
+means the same thing, but they are only clues.
+
+Then, in order:
+
+1. **Find what shipped.** `app_store_connect_get_version` gives the build number the
+   version ships. Where the build number is the commit count, the shipped commit is
+   `git rev-list --reverse <branch> | sed -n <N>p` (a `v<version>` tag usually points
+   at it too). Commits after it are the new release; those up to it are the old one.
+2. **Bump.** Use the repo's own target (`make bump BUMP=minor`, `make bump bump=minor`,
+   `ARGS="minor"`; read the Makefile for the flavour). Pick the level from what is new
+   since the shipped commit: **minor** if any user-facing `feat`, **patch** if only
+   fixes. Never major unless asked. Where the repo's own history clearly does something
+   else (features shipped as patches, say), follow it. Commit the bump in the repo's
+   own style (`chore(apple): bump to 1.4.0 (570)`, for example).
+3. **Split the changelog.** Date the shipped version's heading with the day it went on
+   sale. If you don't know that day, use the tag commit's date and say so. Move every
+   entry describing work after the shipped commit into a new `## [<new>] - Unreleased`
+   above it. An entry written before the release for a feature that missed the build is
+   the usual case. Check each bullet against the commits, not against where it sits.
+4. **Create the new version in App Store Connect** on each platform the old one shipped
+   on: `app_store_connect_create_version { appId, versionString, platform, releaseType:
+   "AFTER_APPROVAL" }`. It is an empty `PREPARE_FOR_SUBMISSION` draft that reaches no
+   customer and goes to nobody for review, and preparing it is what the user asked for.
+   Then re-export the listing (§1 above) so the tree points at it, not at the live version.
+
+Report the bump in the first lines of the reply, with the old version, the new one,
+the level and why. Choosing 1.4.0 over 1.3.1 is cheap to correct now and expensive
+after the build is up.
 
 ## 2. Budget the character count _before_ writing
 
@@ -314,9 +358,9 @@ no prose em dashes. Report the final counts, because "3,905 / 4,000" tells the u
 something useful that "done" does not: there is no room left for the next feature.
 
 Say where things stand against the live listing. "Local and live now agree" and "local
-is ahead, pending a push" are different states, and the user is the one who decides
-when to push. If you exported a metadata tree, remind them the tree and
-`.listing.json` need committing.
+is ahead, pending a push" are different states, and only the first is done: push the
+listing (§1) unless a conflict or a block stopped you, and say which one if so. Commit the
+tree and `.listing.json` with the copy.
 
 If the project generates its screenshots from a config, that config — not the doc —
 is the source of truth for the taglines baked into the images. Changing a tagline
@@ -353,7 +397,8 @@ Duo or the creative assets.
 
 What reaches the store goes through `app_store_connect_upload_library_asset`, which
 uploads, waits for processing and places in one call, or through `create_placement` for an
-asset already in the library. Only when the user asks. A version in
+asset already in the library. That needs no go-ahead when the goldens or the render
+changed for this release. A version in
 `PREPARE_FOR_SUBMISSION` takes any processed asset; a **live** version's localization takes
 only an `APPROVED` one, and Apple answers anything else `409
 ENTITY_ERROR.RELATIONSHIP.INVALID`, "The asset must be in the APPROVED state because the
@@ -394,18 +439,33 @@ parent is already approved". Five things that cost time when missed:
 
 An app preview is placed the same way, with placement type `APP_PREVIEW` (up to three per
 device family and locale, 15 to 30 s each). Previews are optional, so a missing one never
-blocks submission; say when one was re-rendered and still needs that upload, and upload it
-only when the user asks.
+blocks submission; when one was re-rendered for this release, upload it.
 
-Do not bump versions, commit, tag, or submit **on your own initiative**. This skill
-writes documents; shipping is the user's call. When they do ask you to ship it, section 7
-is the path.
+## What needs a go-ahead, and what does not
 
-## 7. Cutting the build and submitting — only when asked
+None of these need asking. Do them as the release needs them and report them:
 
-Everything above is reversible. This section is not: it uploads a binary and hands a
-version to Apple. Do it only on an explicit "submit it" / "ship it", never as the natural
-next step after the copy is clean.
+- starting the next version (§1: bump, split the changelog, create the draft version)
+- committing: the bump, the CHANGELOG, the listing tree and its sidecar, as separate
+  commits in the repo's own style, staging named paths only
+- tagging `v<version>` at the commit a submitted or shipped build was cut from, when the
+  tag is missing
+- pushing the listing with `apply_listing`, after a clean dry run
+- uploading store media, and archiving and uploading a build (§7)
+
+Three things stay with the user, because each hands something to Apple or to customers:
+**submitting for review** (`submit_version_for_review`, `submit_items_for_review`, and
+submitting an experiment), **releasing** a version held for manual release, and
+**repricing** an in-app purchase. Bring the release to the edge of each, with the dry run
+done, and ask. `git push` is not on the list above either: commit locally and say the
+commits are not pushed.
+
+## 7. Cutting the build and submitting
+
+Archiving, exporting, validating and uploading need no go-ahead (see above): a build that
+reached TestFlight costs a build number and nothing else. Handing the version to Apple
+does. Submit only on an explicit "submit it" / "ship it", never as the natural next step
+after the copy is clean.
 
 ### Check a build actually exists before promising anything
 
@@ -600,10 +660,11 @@ though `AFTER_APPROVAL` is the default everywhere else.
 
 ### Submitting from a dirty tree
 
-If the changes going into the binary are uncommitted, **say so before submitting**. A
-shipped build that corresponds to no commit cannot be reproduced or bisected later, and
-many repos have a `Scripts/releaseVersion.sh`-style helper that commits and tags. Offer it;
-do not run it unprompted.
+A shipped build that corresponds to no commit cannot be reproduced or bisected later, so
+commit this release's own changes before archiving: the bump, the CHANGELOG, the listing.
+Changes in the tree that someone else made are not yours to commit. Say they are there,
+and that the build will include them. Where the repo has a `Scripts/releaseVersion.sh`-style
+helper that commits and tags, use it rather than doing those steps by hand.
 
 ### If the release also changes price
 
