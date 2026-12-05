@@ -4,9 +4,18 @@
     "correctness": "error",
     "suspicious": "warn"
   },
-  "rules": {},
+  "rules": {
+    // stdout is the MCP protocol channel; a stray console.log corrupts the
+    // stream. CLI entry points that legitimately print usage opt out per-line.
+    "no-console": ["error", { "allow": ["error", "warn"] }]
+  },
   "ignorePatterns": ["dist", "node_modules", ".reference"],
   "overrides": [
+    {
+      // Release helpers run from a terminal, never inside the server.
+      "files": ["scripts/**"],
+      "rules": { "no-console": "off" }
+    },
     {
       "files": ["test/**"],
       "rules": {
