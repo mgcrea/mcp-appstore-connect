@@ -28,7 +28,9 @@ const appInfoLocalizationIdArg = z
 // version-scoped endpoint Apple used to expose is gone. `list_app_infos` returns
 // the resulting rating (appStoreAgeRating) but not the answers behind it, and the
 // answers are what Apple gates submissions on: from September 2026 `socialMedia`
-// must be answered before any new version or notarization is accepted.
+// must be answered before any new version or notarization is accepted. API 4.6.1
+// added `sharedLocation` and `datingAndRelationships`: Apple requires them on a
+// submission from 2026-11-16, and on every app by 2027-01-12.
 
 const ageRatingDeclarationIdArg = z
   .string()
@@ -135,7 +137,8 @@ export const registerAppInfoTools = (
         "unanswered question can be filled in without restating the rest. Apple recomputes the " +
         "public rating from these answers, so a wrong value can change the app's rating or its " +
         "availability in a territory. From September 2026 `socialMedia` must be answered before " +
-        "Apple accepts a new version, an update, or a notarization request.",
+        "Apple accepts a new version, an update, or a notarization request. `sharedLocation` and " +
+        "`datingAndRelationships` must be answered on every app by 2027-01-12.",
       inputSchema: z.object({
         declarationId: ageRatingDeclarationIdArg,
 
@@ -146,6 +149,15 @@ export const registerAppInfoTools = (
         ),
         socialMediaAgeRestricted: flag(
           "Whether the app's social media features are age restricted.",
+        ),
+        sharedLocation: flag(
+          "Whether the app lets people share their real-world location with another person or " +
+            "group. Required on every app by 2027-01-12.",
+        ),
+        datingAndRelationships: flag(
+          "Whether the app enables dating or relationship connections between real people, or a " +
+            "virtual companion that engages the user in sexual or romantic content. Required on " +
+            "every app by 2027-01-12.",
         ),
         userGeneratedContent: flag("Whether the app displays user-generated content."),
         messagingAndChat: flag("Whether the app offers messaging or chat."),

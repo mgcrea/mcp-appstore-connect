@@ -380,6 +380,29 @@ describe("age rating declaration", () => {
     });
   });
 
+  it("patches sharedLocation and datingAndRelationships on their own", async () => {
+    const fetchImpl = routed();
+
+    const result = await callTool(
+      "app_store_connect_update_age_rating_declaration",
+      { declarationId: DECLARATION_ID, sharedLocation: false, datingAndRelationships: false },
+      fetchImpl,
+    );
+
+    expect(result.isError).toBeFalsy();
+    const patch = patchCall(fetchImpl);
+    expect(patch?.[0]).toBe(
+      `https://api.appstoreconnect.apple.com/v1/ageRatingDeclarations/${DECLARATION_ID}`,
+    );
+    expect(JSON.parse(String(patch?.[1].body))).toEqual({
+      data: {
+        id: DECLARATION_ID,
+        type: "ageRatingDeclarations",
+        attributes: { sharedLocation: false, datingAndRelationships: false },
+      },
+    });
+  });
+
   it("sends a null kidsAgeBand rather than dropping it", async () => {
     const fetchImpl = routed();
 
