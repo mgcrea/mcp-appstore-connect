@@ -25,6 +25,7 @@ import {
   planAssetPacks,
   readAssetPacks,
 } from "#/tools/assetpacks";
+import { planSubscriptions, type SubscriptionPlan } from "#/tools/subscriptions";
 import {
   appIdArg,
   appIdsArg,
@@ -185,6 +186,15 @@ const restoreOf = (kind: string | undefined): Restore => {
           "app_store_connect_submit_items_for_review, as an item-only submission (no version), " +
           "once the app has an approved version",
       };
+    case "subscriptionVersion":
+    case "subscriptionGroupVersion":
+      return {
+        restoredBy: "api",
+        how:
+          "app_store_connect_submit_version_for_review, but only when its `subscriptionIds` " +
+          "names the subscriptions (app_store_connect_list_subscriptions); their group goes " +
+          "back with them",
+      };
     case "inAppPurchaseVersion":
       return {
         restoredBy: "webUi",
@@ -229,11 +239,10 @@ const readItems = async (
 ): Promise<ItemSummary[]> => {
   const path = `/v1/reviewSubmissions/${submissionId}/items`;
   try {
-    return resourcesOf(await client.get(path, { include: ITEM_KINDS.join(","), limit: 50 })).map(
-      summarizeItem,
-    );
+    const query = { include: ITEM_KINDS.join(","), limit: 200 };
+    return (await client.getAll<Rec>(path, query)).data.map(summarizeItem);
   } catch {
-    return resourcesOf(await client.get(path, { limit: 50 })).map(summarizeItem);
+    return (await client.getAll<Rec>(path, { limit: 200 })).data.map(summarizeItem);
   }
 };
 
@@ -425,7 +434,7 @@ const findStaged = async (
     const submissionId = String(draft.id);
     const items = await client.get(`/v1/reviewSubmissions/${submissionId}/items`, {
       include: "appStoreVersion",
-      limit: 50,
+      limit: 200,
     });
     if (containsVersion(items, versionId)) {
       return { submissionId, itemId: findVersionItemId(items, versionId) };
@@ -473,7 +482,7 @@ const findResolvedInReturned = async (
     if (relatedId(submission, "appStoreVersionForReview") === versionId) return submissionId;
     const items = await client.get(`/v1/reviewSubmissions/${submissionId}/items`, {
       include: "appStoreVersion",
-      limit: 50,
+      limit: 200,
     });
     if (containsVersion(items, versionId)) return submissionId;
   }
@@ -494,7 +503,7 @@ const resubmitReturned = async (
 ): Promise<unknown> => {
   const itemsResponse = await client.get(`/v1/reviewSubmissions/${submissionId}/items`, {
     include: "appStoreVersion",
-    limit: 50,
+    limit: 200,
   });
   const items = resourcesOf(itemsResponse);
 
@@ -616,7 +625,7 @@ const addAssetPacks = async (
   if (readExisting) {
     const items = await client.get(`/v1/reviewSubmissions/${submissionId}/items`, {
       include: "backgroundAssetVersion",
-      limit: 50,
+      limit: 200,
     });
     for (const item of resourcesOf(items)) {
       const id = relatedId(item, "backgroundAssetVersion");
@@ -669,6 +678,112 @@ const addAssetPacks = async (
             `ship with this release must be added in ${WEB_UI}.`,
         }
       : {}),
+  };
+};
+
+/**
+ * A returned submission goes back with the items already on it. Dropping the
+ * caller's `subscriptionIds` in silence would resubmit without them.
+ */
+const refuseSubscriptionsOnReturned = (subscriptionIds: string[], submissionId: string): void => {
+  if (subscriptionIds.length === 0) return;
+  throw new PreconditionError(
+    `Review submission ${submissionId} came back from Apple and is resubmitted with the items ` +
+      `already on it, so subscriptionIds cannot be used here. Check its items with ` +
+      `app_store_connect_list_review_submissions: a subscription already on it goes back by ` +
+      `itself, so re-run without subscriptionIds. One that is not has to be added in ${WEB_UI}.`,
+    { submissionId, subscriptionIds },
+  );
+};
+
+const SUBSCRIPTION_RESOURCE = {
+  subscriptionVersion: "subscriptionVersions",
+  subscriptionGroupVersion: "subscriptionGroupVersions",
+} as const;
+
+type SubscriptionOutcome = Omit<SubscriptionPlan, "action"> & {
+  action: "added" | "alreadyOnSubmission" | "notAdded";
+};
+
+type SubscriptionStep = {
+  subscriptions?: SubscriptionOutcome[];
+  /** On the draft from before and not named by this call: they are submitted with it. */
+  subscriptionsAlsoOnDraft?: ItemSummary[];
+};
+
+/**
+ * Put the named subscriptions, and their group when it needs review, on the
+ * draft beside the version. An app's first subscriptions reach App Review only
+ * that way, and a version submitted without them ships a paywall whose products
+ * Apple never approved.
+ *
+ * Runs on a dry run too, unlike `addAssetPacks`: adding the item is where Apple
+ * says whether a subscription can be reviewed, which is what the dry run is
+ * for, and the version is staged by then anyway. Every refusal is collected
+ * before throwing, so one call reports all of them.
+ *
+ * A reused draft is submitted whole, so whatever an earlier call staged on it
+ * goes too, named here or not. Those are reported rather than left to surprise.
+ */
+const addSubscriptions = async (
+  client: AppStoreConnectClient,
+  submissionId: string,
+  plans: SubscriptionPlan[],
+  /** False for a submission created by this call, which can hold none yet. */
+  readExisting: boolean,
+): Promise<SubscriptionStep> => {
+  const existing = readExisting
+    ? (await readItems(client, submissionId)).filter((item) => item.state !== "REMOVED")
+    : [];
+  const held = new Set(existing.map((item) => item.targetId));
+  const alsoOnDraft = existing.filter(
+    (item) =>
+      item.kind !== undefined &&
+      item.kind in SUBSCRIPTION_RESOURCE &&
+      !plans.some((plan) => plan.versionId === item.targetId),
+  );
+  const outcomes: SubscriptionOutcome[] = [];
+  const refused: string[] = [];
+  for (const plan of plans) {
+    const { action, ...row } = plan;
+    if (action === "notAdded" || plan.versionId === undefined) {
+      outcomes.push({ ...row, action: "notAdded" });
+      continue;
+    }
+    if (held.has(plan.versionId)) {
+      outcomes.push({ ...row, action: "alreadyOnSubmission" });
+      continue;
+    }
+    try {
+      await client.post("/v1/reviewSubmissionItems", {
+        data: {
+          type: "reviewSubmissionItems",
+          relationships: {
+            reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+            [plan.kind]: { data: { type: SUBSCRIPTION_RESOURCE[plan.kind], id: plan.versionId } },
+          },
+        },
+      });
+      outcomes.push({ ...row, action: "added" });
+    } catch (err) {
+      const what = plan.kind === "subscriptionVersion" ? "subscription" : "subscription group";
+      refused.push(`${what} ${plan.ownerId}: ${errorText(err)}`);
+    }
+  }
+
+  if (refused.length > 0) {
+    throw new PreconditionError(
+      `Apple refused to add ${refused.join("; ")}. The submission has NOT been sent to Apple. ` +
+        `The version is staged on it, as is everything listed as added. Fix the cause and ` +
+        `re-run, or leave the refused ids out of subscriptionIds to submit without them. What ` +
+        `is staged, a subscription group included, is submitted with the version unless ` +
+        `app_store_connect_remove_submission_items takes it off first.`,
+      { submissionId, subscriptions: outcomes, refused },
+    );
+  }
+  return {
+    ...(plans.length > 0 ? { subscriptions: outcomes } : {}),
+    ...(alsoOnDraft.length > 0 ? { subscriptionsAlsoOnDraft: alsoOnDraft } : {}),
   };
 };
 
@@ -1121,6 +1236,16 @@ export const registerSubmissionTools = (
         "REJECTED, before submitting. `assetPacks` reports every pack: added, already on the " +
         "submission, or not added with the reason. A dry run reports `wouldAdd` and adds none. " +
         "The rejection branch resubmits the items already on the submission and adds no packs. " +
+        "Subscriptions: name them in `subscriptionIds` to send them with the version, which is " +
+        "the only way an app's first ones reach App Review. Each is added with its " +
+        "subscription group when that needs review too, and `subscriptions` reports every one. " +
+        "One left out is NOT added and nothing here warns about it, so check " +
+        "app_store_connect_list_subscriptions first: one whose version is " +
+        "PREPARE_FOR_SUBMISSION is on no draft. (The subscription itself reads READY_TO_SUBMIT " +
+        "even once staged.) A dry run stages them, as it does the version, so Apple's refusal " +
+        "shows there. What a dry run staged is submitted by the next real call even if that " +
+        "call does not name it: `subscriptionsAlsoOnDraft` lists those, and " +
+        "app_store_connect_remove_submission_items takes them off. " +
         "An app's first non-consumable in-app purchase is NOT added — see " +
         "app_store_connect_submit_in_app_purchase_for_review.",
       inputSchema: z.object({
@@ -1132,14 +1257,25 @@ export const registerSubmissionTools = (
             "Add the app's pending asset-pack versions to the submission before submitting. " +
               "Defaults to true. Pass false to submit the version without them.",
           ),
+        subscriptionIds: z
+          .array(z.string().min(1))
+          .optional()
+          .describe(
+            "Auto-renewable subscriptions to review with this version, by id " +
+              "(app_store_connect_list_subscriptions). None are added when omitted, but any " +
+              "already staged on the draft are still submitted.",
+          ),
         dryRun: dryRunArg,
         confirm: confirmArg,
       }),
       // Hands the version to Apple irrecoverably, like submit_in_app_purchase_for_review.
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ versionId, includeAssetPacks = true, dryRun = false }) =>
+    async ({ versionId, includeAssetPacks = true, subscriptionIds = [], dryRun = false }) =>
       wrap(async () => {
+        // Read before anything is created or staged, so an incomplete
+        // subscription is refused while the version is still untouched.
+        const subscriptionPlans = await planSubscriptions(client, subscriptionIds);
         // `app` must be included explicitly: unlike `build`, Apple omits that
         // relationship entirely from a bare GET, so the app id is not derivable
         // without it.
@@ -1165,6 +1301,12 @@ export const registerSubmissionTools = (
             dryRun,
             include: includeAssetPacks,
           });
+          const subscriptionStep = await addSubscriptions(
+            client,
+            stagedSubmissionId,
+            subscriptionPlans,
+            true,
+          );
           if (dryRun) {
             return {
               submissionId: stagedSubmissionId,
@@ -1174,6 +1316,7 @@ export const registerSubmissionTools = (
               dryRun: true,
               submitted: false,
               ...compact({ assetPacks }),
+              ...subscriptionStep,
               note:
                 "Already staged on this app's draft submission and NOT handed to Apple. " +
                 "Apple accepted the version onto the draft, so it is ready. Re-run without " +
@@ -1195,6 +1338,7 @@ export const registerSubmissionTools = (
             resumedDraft: true,
             addedItem: false,
             ...compact({ assetPacks }),
+            ...subscriptionStep,
             submission: summarizeResponse(resumed),
           };
         }
@@ -1205,6 +1349,7 @@ export const registerSubmissionTools = (
         // returned submission. Sending that submission back is all that is left.
         const resolvedIn = await findResolvedInReturned(client, versionResponse, versionId);
         if (resolvedIn !== undefined) {
+          refuseSubscriptionsOnReturned(subscriptionIds, resolvedIn);
           return resubmitReturned(client, resolvedIn, versionId, dryRun);
         }
 
@@ -1233,6 +1378,7 @@ export const registerSubmissionTools = (
         if (returned.length > 0) {
           const submission = returned[0] as Rec;
           const submissionId = submission.id as string;
+          refuseSubscriptionsOnReturned(subscriptionIds, submissionId);
 
           // Apple allows one submission per app+platform, so a returned one all
           // but certainly holds this version — but resubmitting somebody else's
@@ -1286,7 +1432,7 @@ export const registerSubmissionTools = (
           containsVersion(
             await client.get(`/v1/reviewSubmissions/${submissionId}/items`, {
               include: "appStoreVersion",
-              limit: 50,
+              limit: 200,
             }),
             versionId,
           );
@@ -1319,6 +1465,12 @@ export const registerSubmissionTools = (
           dryRun,
           include: includeAssetPacks,
         });
+        const subscriptionStep = await addSubscriptions(
+          client,
+          submissionId,
+          subscriptionPlans,
+          reusedDraft,
+        );
 
         if (dryRun) {
           return {
@@ -1329,6 +1481,7 @@ export const registerSubmissionTools = (
             dryRun: true,
             submitted: false,
             ...compact({ assetPacks }),
+            ...subscriptionStep,
             note:
               "The version is ready: Apple accepted it onto the draft submission, which is " +
               "still yours and has NOT been sent for review. Staging it moved the version to " +
@@ -1348,6 +1501,7 @@ export const registerSubmissionTools = (
           reusedDraft,
           addedItem: !alreadyAdded,
           ...compact({ assetPacks }),
+          ...subscriptionStep,
           submission: summarizeResponse(submitted),
         };
       }),
@@ -1591,7 +1745,9 @@ export const registerSubmissionTools = (
         "(backgroundAssetVersion) are re-added by app_store_connect_submit_version_for_review. " +
         "Library assets, in-app events, custom product pages and product page optimization " +
         "tests can be sent again on their own with app_store_connect_submit_items_for_review. " +
-        "An app's first non-consumable in-app purchase, subscriptions and Game Center items can " +
+        "Subscriptions go back through app_store_connect_submit_version_for_review when its " +
+        "subscriptionIds names them. " +
+        "An app's first non-consumable in-app purchase and Game Center items can " +
         "only be put back by hand, in App Store Connect's Add for Review panel on the version " +
         "page. Call with dryRun first: it " +
         "lists every item besides the version and how each one comes back, and cancels " +
@@ -1649,7 +1805,7 @@ export const registerSubmissionTools = (
                 (byHand.length > 0
                   ? `${byHand.length} of them can only be re-added by hand in ${WEB_UI}; see ` +
                     `each item's \`how\`.`
-                  : `submit_version_for_review re-adds all of them.`);
+                  : `submit_version_for_review re-adds them; see each item's \`how\`.`);
 
         if (dryRun) {
           return { submissionId, state, dryRun: true, canceled: false, otherItems, note };

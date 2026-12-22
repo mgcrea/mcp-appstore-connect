@@ -115,7 +115,7 @@ export const registerIapTools = (
       description:
         "List an app's in-app purchases (name, productId, type, review state). Returns the " +
         "inAppPurchase ids the pricing tools take. Covers one-time purchases only — " +
-        "auto-renewable subscriptions live under subscription groups and are not exposed here.",
+        "auto-renewable subscriptions are app_store_connect_list_subscriptions.",
       inputSchema: z.object({
         appId: appIdArg,
         productId: z.string().optional().describe('Filter by productId, e.g. "com.acme.app.pro".'),
