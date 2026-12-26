@@ -505,6 +505,72 @@ export const registerIapTools = (
   );
 
   server.registerTool(
+    "app_store_connect_create_in_app_purchase",
+    {
+      title: "App Store Connect: Create In-App Purchase",
+      description:
+        "Create a one-time in-app purchase on an app. `productId` and `inAppPurchaseType` are " +
+        "permanent: neither can be edited afterwards, and Apple never frees a productId for " +
+        "reuse, even once the purchase is deleted, so check it against the id the app's code " +
+        "asks StoreKit for before calling. The new IAP starts at `MISSING_METADATA`; finish it " +
+        "with app_store_connect_create_iap_localization, " +
+        "app_store_connect_set_in_app_purchase_price, app_store_connect_set_iap_availability " +
+        "and app_store_connect_upload_iap_review_screenshot, passing the id this returns. " +
+        "Auto-renewable subscriptions are a separate resource and cannot be created here.",
+      inputSchema: z.object({
+        appId: appIdArg,
+        productId: z
+          .string()
+          .min(1)
+          .describe(
+            'The id StoreKit loads the purchase by, e.g. "com.acme.app.pro". Permanent, and ' +
+              "never reusable.",
+          ),
+        name: z
+          .string()
+          .min(1)
+          .describe(
+            "Internal reference name shown in App Store Connect (64-char limit). Not " +
+              "customer-facing.",
+          ),
+        inAppPurchaseType: z
+          .enum(IAP_TYPES)
+          .describe("NON_CONSUMABLE for a one-time unlock. Cannot be changed later."),
+        reviewNote: z
+          .string()
+          .optional()
+          .describe(
+            "Note to App Review explaining how to reach and test the purchase. Shown only to " +
+              "Apple.",
+          ),
+        familySharable: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether one purchase covers the buyer's Family Sharing group. NON_CONSUMABLE only. " +
+              "Apple's default is off. It can be turned on later with " +
+              "app_store_connect_update_in_app_purchase, but not back off.",
+          ),
+        confirm: confirmArg,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ appId, confirm: _confirm, ...attributes }) =>
+      wrap(async () => {
+        assertWithinLimits(attributes, IAP_REFERENCE_LIMITS);
+        return summarizeResponse(
+          await client.post("/v2/inAppPurchases", {
+            data: {
+              type: "inAppPurchases",
+              attributes: compact(attributes),
+              relationships: { app: { data: { type: "apps", id: appId } } },
+            },
+          }),
+        );
+      }),
+  );
+
+  server.registerTool(
     "app_store_connect_update_in_app_purchase",
     {
       title: "App Store Connect: Update In-App Purchase",

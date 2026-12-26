@@ -278,6 +278,57 @@ describe("in-app purchase metadata", () => {
   const okFetch = (body: unknown = { data: { id: LOC_ID, type: "inAppPurchaseLocalizations" } }) =>
     vi.fn(async () => jsonResponse(body));
 
+  const NEW_IAP = {
+    appId: "1234567890",
+    productId: "com.acme.app.pro",
+    name: "Acme Pro",
+    inAppPurchaseType: "NON_CONSUMABLE",
+  };
+
+  it("creates an in-app purchase on the app through the v2 resource", async () => {
+    const fetchImpl = okFetch({ data: { id: IAP_ID, type: "inAppPurchases" } });
+
+    const result = await callTool(
+      "app_store_connect_create_in_app_purchase",
+      { ...NEW_IAP, familySharable: true, confirm: true },
+      fetchImpl,
+    );
+
+    expect(result.isError).toBeFalsy();
+    const post = postCall(fetchImpl, "/v2/inAppPurchases");
+    // Exact: `confirm` and `appId` are not attributes, and an omitted
+    // `reviewNote` must be absent rather than null.
+    expect(JSON.parse(String(post?.[1].body))).toEqual({
+      data: {
+        type: "inAppPurchases",
+        attributes: {
+          productId: "com.acme.app.pro",
+          name: "Acme Pro",
+          inAppPurchaseType: "NON_CONSUMABLE",
+          familySharable: true,
+        },
+        relationships: { app: { data: { type: "apps", id: "1234567890" } } },
+      },
+    });
+    const text = (result.content as { text: string }[])[0]?.text ?? "";
+    expect(JSON.parse(text).data.id).toBe(IAP_ID);
+  });
+
+  // The productId is spent for good, so nothing may reach Apple half-checked.
+  it.each([
+    ["no confirm", NEW_IAP],
+    ["a reference name past 64 characters", { ...NEW_IAP, name: "x".repeat(65), confirm: true }],
+    [
+      "a subscription type",
+      { ...NEW_IAP, inAppPurchaseType: "AUTO_RENEWABLE_SUBSCRIPTION", confirm: true },
+    ],
+  ])("refuses to create an in-app purchase with %s", async (_case, args) => {
+    const fetchImpl = okFetch();
+    const result = await callTool("app_store_connect_create_in_app_purchase", args, fetchImpl);
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("patches familySharable onto the v2 resource", async () => {
     const fetchImpl = okFetch({ data: { id: IAP_ID, type: "inAppPurchases" } });
 

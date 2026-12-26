@@ -130,6 +130,7 @@ describe("tool registration", () => {
       "app_store_connect_invite_beta_tester",
       "app_store_connect_remove_tester_from_group",
       "app_store_connect_set_in_app_purchase_price",
+      "app_store_connect_create_in_app_purchase",
       "app_store_connect_update_in_app_purchase",
       "app_store_connect_set_iap_availability",
       "app_store_connect_create_iap_localization",
